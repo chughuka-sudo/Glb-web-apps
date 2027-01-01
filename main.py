@@ -235,6 +235,49 @@ async def complete_reward(message: Message, state: FSMContext, value: str):
     )
 
 
+@dp.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def group_messages(message: Message):
+    # No content-type filter: stickers, photos, videos, GIF animations,
+    # documents, voice messages and ordinary text all reach this handler.
+    # Joining notifications are service events, not participant messages.
+    if message.new_chat_members:
+        return
+
+    user = message.from_user
+    if user is None or user.is_bot:
+        # Ignore anonymous/channel senders and all Telegram bot accounts.
+        return
+    if await db.get_setting("enabled", "0") != "1":
+        return
+
+    rewards = await db.get_rewards()
+    if not rewards:
+        return
+    try:
+        chance = float(await db.get_setting("chance", "1"))
+    except (TypeError, ValueError):
+        chance = 1.0
+
+    if random.random() * 100 >= chance:
+        return
+
+    reward = random.choice(rewards)
+    await db.add_winner(message.chat.id, user, reward)
+    await refresh_live_panels()
+
+    win_text = (
+        "🎉 Поздравляю!\n"
+        f"🎁 Ты выиграл {reward} от организатора\n"
+        "✅ Подарок будет отправлен когда админ заметит!\n\n"
+        "🚨 пишите сообщения в чате, и получайте возможность так же залутать подарки."
+    )
+    photo_id = await db.get_photo("win")
+    if photo_id:
+        await message.reply_photo(photo_id, caption=win_text)
+    else:
+        await message.reply(win_text)
+
+
 @dp.message(CommandStart())
 async def start(message: Message):
     if message.chat.type == ChatType.PRIVATE:
@@ -455,44 +498,6 @@ async def delete_confirm(call: CallbackQuery):
     await db.delete_winner(int(winner_id))
     await call.answer("Запись удалена")
     await replace_with_panel(call, int(page))
-
-
-@dp.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
-async def group_messages(message: Message):
-    # No content-type filter: stickers, photos, videos, GIF animations,
-    # documents, voice messages and ordinary text all reach this handler.
-    user = message.from_user
-    if user is None or user.is_bot:
-        return
-    if await db.get_setting("enabled", "0") != "1":
-        return
-
-    rewards = await db.get_rewards()
-    if not rewards:
-        return
-    try:
-        chance = float(await db.get_setting("chance", "1"))
-    except (TypeError, ValueError):
-        chance = 1.0
-
-    if random.random() * 100 >= chance:
-        return
-
-    reward = random.choice(rewards)
-    await db.add_winner(message.chat.id, user, reward)
-    await refresh_live_panels()
-
-    win_text = (
-        "🎉 Поздравляю!\n"
-        f"🎁 Ты выиграл {reward} от организатора\n"
-        "✅ Подарок будет отправлен когда админ заметит!\n\n"
-        "🚨 пишите сообщения в чате, и получайте возможность так же залутать подарки."
-    )
-    photo_id = await db.get_photo("win")
-    if photo_id:
-        await message.reply_photo(photo_id, caption=win_text)
-    else:
-        await message.reply(win_text)
 
 
 @dp.message(F.chat.type == ChatType.PRIVATE)
