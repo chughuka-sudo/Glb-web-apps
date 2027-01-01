@@ -505,6 +505,110 @@ async def delete_confirm(call: CallbackQuery):
     await replace_with_panel(call, int(page))
 
 
+@dp.message(
+    F.chat.type == ChatType.PRIVATE,
+    Command("winners", "chance", "setchance", "addreward", "delreward",
+            "on", "off", "photos", "admins", "addadmin", "removeadmin", "help")
+)
+async def private_admin_commands(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        await message.answer("⛔ Бот только для крутых!")
+        return
+
+    command = (message.text or "").split(maxsplit=1)
+    name = command[0].split("@", 1)[0].lower().lstrip("/")
+    arg = command[1].strip() if len(command) > 1 else ""
+
+    if name == "winners":
+        await show_panel(message)
+    elif name == "chance":
+        chance = await db.get_setting("chance", "1")
+        enabled = await db.get_setting("enabled", "0") == "1"
+        rewards = await db.get_rewards()
+        await message.answer(
+            f"Шанс: {chance}%\\nРозыгрыш: {'включён' if enabled else 'выключен'}\\nНаград: {len(rewards)}"
+        )
+    elif name == "setchance":
+        if not arg:
+            await message.answer("Формат: /setchance 2.5")
+            return
+        await complete_chance(message, state, arg)
+    elif name == "addreward":
+        if not arg:
+            await message.answer("Формат: /addreward Название награды")
+            return
+        await complete_reward(message, state, arg)
+    elif name == "delreward":
+        rewards = await db.get_rewards_with_ids()
+        if not rewards:
+            await message.answer("Список наград пуст — удалять нечего.")
+            return
+        keyboard = [
+            [InlineKeyboardButton(text=f"🗑 {reward[:45]}", callback_data=f"rewarddel:{reward_id}")]
+            for reward_id, reward in rewards
+        ]
+        keyboard.append([InlineKeyboardButton(text="Отмена", callback_data="rewarddel:cancel")])
+        await message.answer("Выбери награду для удаления:", reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard))
+    elif name == "on":
+        rewards = await db.get_rewards()
+        if not rewards:
+            await message.answer("❌ Сначала добавь награду командой /addreward Название")
+            return
+        await db.set_setting("enabled", "1")
+        photo_id = await db.get_photo("enabled")
+        if photo_id:
+            await message.answer_photo(photo_id, caption="✅ Розыгрыш включён.")
+        else:
+            await message.answer("✅ Розыгрыш включён.")
+    elif name == "off":
+        await db.set_setting("enabled", "0")
+        deleted = await db.reset_statistics()
+        logging.info("Raffle disabled by admin_id=%s; statistics reset, deleted_winners=%s",
+                     message.from_user.id, deleted)
+        photo_id = await db.get_photo("disabled")
+        if photo_id:
+            await message.answer_photo(photo_id, caption="⛔ Розыгрыш выключен.")
+        else:
+            await message.answer("⛔ Розыгрыш выключен.")
+    elif name == "photos":
+        await show_photo_settings(message)
+    elif name == "admins":
+        ids = await db.list_admins(MAIN_ADMIN_ID)
+        await message.answer("Администраторы:\\n" + "\\n".join(str(x) for x in ids))
+    elif name in {"addadmin", "removeadmin"}:
+        if message.from_user.id != MAIN_ADMIN_ID:
+            await message.answer("⛔ Только главный администратор может управлять списком админов.")
+            return
+        try:
+            user_id = int(arg)
+        except ValueError:
+            await message.answer(f"Формат: /{name} 123456789")
+            return
+        if name == "addadmin":
+            await db.add_admin(user_id)
+            await message.answer(f"✅ Администратор {user_id} добавлен.")
+        else:
+            if user_id == MAIN_ADMIN_ID:
+                await message.answer("Главного администратора удалить нельзя.")
+                return
+            await db.remove_admin(user_id)
+            await message.answer(f"✅ Администратор {user_id} удалён.")
+    elif name == "help":
+        await message.answer(
+            "Команды управления:\\n"
+            "/winners — победители\\n"
+            "/chance — текущий шанс и состояние\\n"
+            "/setchance 2.5 — установить шанс в процентах\\n"
+            "/addreward Название — добавить награду\\n"
+            "/delreward — удалить награду из списка\\n"
+            "/on — включить розыгрыш\\n"
+            "/off — выключить розыгрыш и сбросить статистику\\n"
+            "/photos — настроить фото событий\\n"
+            "/admins — список администраторов\\n"
+            "/addadmin ID и /removeadmin ID — только главный администратор"
+        )
+
+
 @dp.message(F.chat.type == ChatType.PRIVATE)
 async def private_admin_text(message: Message, state: FSMContext):
     if not await is_admin(message.from_user.id):
