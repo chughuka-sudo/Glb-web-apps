@@ -306,17 +306,6 @@ async def handle_duel_message(message: Message, user):
         if previous_task and not previous_task.done():
             previous_task.cancel()
 
-        previous_message_id = game_state.announcement_message_id
-        if previous_message_id:
-            try:
-                await bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=previous_message_id,
-                    text="Вас перебили😔",
-                )
-            except Exception:
-                logging.exception("Could not mark previous player as overtaken in chat_id=%s", chat_id)
-
         game_state.current_player = user
         sent = await message.reply(
             f"⚡ Перебито, {user.full_name}!\n"
