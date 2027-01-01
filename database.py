@@ -18,6 +18,7 @@ async def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS photos(key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS panel_messages(user_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL);
         """)
         for key, value in {"enabled": "0", "chance": "1"}.items():
             await db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, value))
@@ -137,3 +138,25 @@ async def get_photo(key):
         cur = await db.execute("SELECT file_id FROM photos WHERE key=?", (key,))
         row = await cur.fetchone()
         return row[0] if row else None
+
+
+async def save_panel_message(user_id, chat_id, message_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO panel_messages(user_id,chat_id,message_id) VALUES(?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id,message_id=excluded.message_id",
+            (user_id, chat_id, message_id)
+        )
+        await db.commit()
+
+
+async def get_panel_messages():
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT user_id,chat_id,message_id FROM panel_messages")
+        return await cur.fetchall()
+
+
+async def remove_panel_message(user_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM panel_messages WHERE user_id=?", (user_id,))
+        await db.commit()
