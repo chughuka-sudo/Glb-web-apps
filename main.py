@@ -52,6 +52,7 @@ def admin_reply_keyboard(main_admin: bool = False):
     rows = [
         [KeyboardButton(text="🎁 Победители"), KeyboardButton(text="📊 Текущий шанс")],
         [KeyboardButton(text="🎲 Изменить шанс"), KeyboardButton(text="➕ Добавить награду")],
+        [KeyboardButton(text="➖ Удалить награду")],
         [KeyboardButton(text="▶️ Включить"), KeyboardButton(text="⏸ Выключить")],
         [KeyboardButton(text="🖼 Фото команд"), KeyboardButton(text="👥 Список админов")],
         [KeyboardButton(text="❔ Помощь")],
@@ -261,6 +262,76 @@ async def panel_command(message: Message):
         reply_markup=admin_reply_keyboard(message.from_user.id == MAIN_ADMIN_ID),
     )
     await show_panel(message)
+
+
+@dp.callback_query(F.data == "rewards:delete")
+async def show_reward_delete_list(call: CallbackQuery):
+    if not await is_admin(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    rewards = await db.get_rewards_with_ids()
+    if not rewards:
+        await call.message.answer("Список наград пуст — удалять нечего.")
+        await call.answer()
+        return
+    keyboard = [
+        [InlineKeyboardButton(
+            text=f"🗑 {name[:45]}",
+            callback_data=f"rewarddel:{reward_id}"
+        )]
+        for reward_id, name in rewards
+    ]
+    keyboard.append([InlineKeyboardButton(text="Отмена", callback_data="rewarddel:cancel")])
+    await call.message.answer("Выбери награду, которую нужно удалить:", reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard))
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("rewarddel:"))
+async def confirm_reward_delete(call: CallbackQuery):
+    if not await is_admin(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    value = call.data.split(":", 1)[1]
+    if value == "cancel":
+        await call.message.edit_text("Удаление награды отменено.")
+        await call.answer()
+        return
+    try:
+        reward_id = int(value)
+    except ValueError:
+        await call.answer("Некорректный идентификатор награды.", show_alert=True)
+        return
+    reward = await db.get_reward(reward_id)
+    if reward is None:
+        await call.answer("Награда уже удалена или не найдена.", show_alert=True)
+        return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Да, удалить", callback_data=f"rewarddel_yes:{reward_id}"),
+        InlineKeyboardButton(text="Отмена", callback_data="rewarddel:cancel"),
+    ]])
+    await call.message.edit_text(f"Удалить награду «{reward}»? Новые выигрыши с ней больше выпадать не будут.", reply_markup=keyboard)
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("rewarddel_yes:"))
+async def delete_reward_confirmed(call: CallbackQuery):
+    if not await is_admin(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    try:
+        reward_id = int(call.data.split(":", 1)[1])
+    except ValueError:
+        await call.answer("Некорректный идентификатор награды.", show_alert=True)
+        return
+    reward = await db.get_reward(reward_id)
+    if reward is None:
+        await call.message.edit_text("Эта награда уже удалена или не найдена.")
+        await call.answer()
+        return
+    await db.delete_reward(reward_id)
+    await call.message.edit_text(f"✅ Награда «{reward}» удалена.")
+    logging.info("Reward deleted by admin_id=%s: reward_id=%s name=%r", call.from_user.id, reward_id, reward)
+    await call.answer("Награда удалена")
 
 
 @dp.callback_query(F.data == "photos")
@@ -507,6 +578,17 @@ async def private_admin_text(message: Message, state: FSMContext):
     elif text == "➕ Добавить награду":
         await state.set_state(AdminInput.waiting_reward)
         await message.answer("Введи название награды. Для отмены отправь «Отмена».")
+    elif text == "➖ Удалить награду":
+        rewards = await db.get_rewards_with_ids()
+        if not rewards:
+            await message.answer("Список наград пуст — удалять нечего.")
+        else:
+            keyboard = [
+                [InlineKeyboardButton(text=f"🗑 {name[:45]}", callback_data=f"rewarddel:{reward_id}")]
+                for reward_id, name in rewards
+            ]
+            keyboard.append([InlineKeyboardButton(text="Отмена", callback_data="rewarddel:cancel")])
+            await message.answer("Выбери награду, которую нужно удалить:", reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard))
     elif text == "▶️ Включить" or lowered == "вкл":
         rewards = await db.get_rewards()
         if not rewards:
@@ -591,6 +673,7 @@ async def private_admin_text(message: Message, state: FSMContext):
             "📊 Текущий шанс — параметры розыгрыша\n"
             "🎲 Изменить шанс — задать вероятность 0.1–100%\n"
             "➕ Добавить награду — добавить приз\n"
+            "➖ Удалить награду — удалить приз из списка\n"
             "▶️ Включить / ⏸ Выключить — управление розыгрышем\n"
             "🖼 Фото команд — загрузить изображения для событий\n"
             "👥 Список админов — доверенные администраторы\n"
