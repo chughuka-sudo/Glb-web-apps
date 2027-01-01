@@ -34,6 +34,19 @@ bot = Bot(TOKEN)
 dp = Dispatcher()
 
 
+class DuelState:
+    """Runtime state for one group chat's takeover game."""
+    def __init__(self):
+        self.active = False
+        self.current_player = None
+        self.timer_task = None
+        self.announcement_message_id = None
+        self.lock = asyncio.Lock()
+
+
+duel_games: dict[int, DuelState] = {}
+
+
 class PhotoSetup(StatesGroup):
     waiting_photo = State()
 
@@ -54,6 +67,7 @@ def admin_reply_keyboard(main_admin: bool = False):
         [KeyboardButton(text="🎁 Победители"), KeyboardButton(text="📊 Текущий шанс")],
         [KeyboardButton(text="🎲 Изменить шанс"), KeyboardButton(text="➕ Добавить награду")],
         [KeyboardButton(text="➖ Удалить награду")],
+        [KeyboardButton(text="🎛 Режим игры")],
         [KeyboardButton(text="▶️ Включить"), KeyboardButton(text="⏸ Выключить")],
         [KeyboardButton(text="🖼 Фото команд"), KeyboardButton(text="👥 Список админов")],
         [KeyboardButton(text="❔ Помощь")],
@@ -78,6 +92,181 @@ def photo_event_keyboard():
         [InlineKeyboardButton(text="Выигрыш", callback_data="setphoto:win")],
         [InlineKeyboardButton(text="Отмена", callback_data="cancelphoto")],
     ])
+
+
+def format_duration(total_seconds: int) -> str:
+    minutes, seconds = divmod(max(0, int(total_seconds)), 60)
+    parts = []
+    if minutes:
+        parts.append(f"{minutes} мин")
+    if seconds or not parts:
+        parts.append(f"{seconds} сек")
+    return " ".join(parts)
+
+
+def mode_control_keyboard(mode: str, timer_seconds: int):
+    chance_label = "✅ 🎲 Шанс" if mode == "chance" else "🎲 Шанс"
+    duel_label = "✅ ⚡ Перебив" if mode == "duel" else "⚡ Перебив"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=chance_label, callback_data="mode:chance"),
+            InlineKeyboardButton(text=duel_label, callback_data="mode:duel"),
+        ],
+        [
+            InlineKeyboardButton(text="➖ 30 сек", callback_data="dueltimer:-30"),
+            InlineKeyboardButton(text=f"⏱ {format_duration(timer_seconds)}", callback_data="dueltimer:show"),
+            InlineKeyboardButton(text="➕ 30 сек", callback_data="dueltimer:30"),
+        ],
+    ])
+
+
+async def show_mode_settings(message: Message):
+    mode = await db.get_setting("mode", "chance")
+    timer_seconds = int(await db.get_setting("duel_timer_seconds", "120"))
+    mode_name = "Шанс" if mode == "chance" else "Перебив"
+    await message.answer(
+        f"Текущий режим: {mode_name}\n"
+        f"Таймер перебива: {format_duration(timer_seconds)}\n\n"
+        "Выбери режим. В режиме «Перебив» игру запускает администратор командой /dragon в группе.",
+        reply_markup=mode_control_keyboard(mode, timer_seconds),
+    )
+
+
+async def stop_all_duel_games(reason: str):
+    for chat_id, game_state in list(duel_games.items()):
+        async with game_state.lock:
+            if game_state.timer_task and not game_state.timer_task.done():
+                game_state.timer_task.cancel()
+            game_state.timer_task = None
+            game_state.active = False
+            game_state.current_player = None
+            message_id = game_state.announcement_message_id
+            game_state.announcement_message_id = None
+            if message_id:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        text=f"⏹ Игра остановлена: {reason}.",
+                    )
+                except Exception:
+                    logging.exception("Could not edit stopped duel message in chat_id=%s", chat_id)
+
+
+async def start_duel(message: Message):
+    chat_id = message.chat.id
+    game_state = duel_games.setdefault(chat_id, DuelState())
+    async with game_state.lock:
+        if game_state.timer_task and not game_state.timer_task.done():
+            game_state.timer_task.cancel()
+        old_message_id = game_state.announcement_message_id
+        if old_message_id:
+            try:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=old_message_id,
+                    text="⏹ Предыдущая игра остановлена.",
+                )
+            except Exception:
+                logging.exception("Could not edit previous duel message in chat_id=%s", chat_id)
+
+        game_state.active = True
+        game_state.current_player = None
+        game_state.timer_task = None
+        game_state.announcement_message_id = None
+
+    timer_seconds = max(30, int(await db.get_setting("duel_timer_seconds", "120")))
+    await message.answer(
+        "🐉 Игра «Перебив» началась!\n"
+        f"Таймер: {format_duration(timer_seconds)}\n"
+        "Отправьте любое сообщение, чтобы стать текущим игроком."
+    )
+    logging.info("Duel game started in chat_id=%s; timer=%s seconds", chat_id, timer_seconds)
+
+
+async def run_duel_timer(chat_id: int, player, message_id: int, total_seconds: int):
+    game_state = duel_games.get(chat_id)
+    if game_state is None:
+        return
+    remaining = total_seconds
+    try:
+        while remaining > 0:
+            interval = min(30, remaining)
+            await asyncio.sleep(interval)
+            remaining -= interval
+
+            async with game_state.lock:
+                current = game_state.current_player
+                if not game_state.active or current is None or current.id != player.id:
+                    return
+
+                if remaining > 0:
+                    text = f"⏳ Текущий игрок: {player.full_name}\nОсталось {format_duration(remaining)}."
+                else:
+                    winner_name = f"@{player.username}" if player.username else player.full_name
+                    text = f"🏆 Конец перебива, выиграл: {winner_name}"
+                    game_state.active = False
+                    game_state.current_player = None
+                    game_state.timer_task = None
+                    game_state.announcement_message_id = None
+
+                try:
+                    await bot.edit_message_text(
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        text=text,
+                    )
+                except Exception:
+                    logging.exception(
+                        "Could not update duel timer message in chat_id=%s message_id=%s",
+                        chat_id,
+                        message_id,
+                    )
+                    if remaining == 0:
+                        await bot.send_message(chat_id=chat_id, text=text)
+
+        logging.info("Duel game finished in chat_id=%s; winner=%s", chat_id, player.full_name)
+    except asyncio.CancelledError:
+        logging.info("Duel timer cancelled in chat_id=%s; player=%s", chat_id, player.full_name)
+        raise
+
+
+async def handle_duel_message(message: Message, user):
+    chat_id = message.chat.id
+    game_state = duel_games.setdefault(chat_id, DuelState())
+    timer_seconds = max(30, int(await db.get_setting("duel_timer_seconds", "120")))
+
+    async with game_state.lock:
+        if not game_state.active:
+            return
+        if game_state.current_player and game_state.current_player.id == user.id:
+            return
+
+        previous_task = game_state.timer_task
+        if previous_task and not previous_task.done():
+            previous_task.cancel()
+
+        previous_message_id = game_state.announcement_message_id
+        if previous_message_id:
+            try:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=previous_message_id,
+                    text="Вас перебили😔",
+                )
+            except Exception:
+                logging.exception("Could not mark previous player as overtaken in chat_id=%s", chat_id)
+
+        game_state.current_player = user
+        sent = await message.reply(
+            f"⚡ Перебито, {user.full_name}!\n"
+            f"До конца: {format_duration(timer_seconds)}."
+        )
+        game_state.announcement_message_id = sent.message_id
+        game_state.timer_task = asyncio.create_task(
+            run_duel_timer(chat_id, user, sent.message_id, timer_seconds)
+        )
+        logging.info("Duel player changed in chat_id=%s; player=%s id=%s", chat_id, user.full_name, user.id)
 
 
 def format_winners(rows, total, page):
@@ -240,8 +429,6 @@ async def complete_reward(message: Message, state: FSMContext, value: str):
 
 @dp.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def group_messages(message: Message):
-    # No content-type filter: stickers, photos, videos, GIF animations,
-    # documents, voice messages and ordinary text all reach this handler.
     # Joining notifications are service events, not participant messages.
     if message.new_chat_members:
         return
@@ -250,6 +437,26 @@ async def group_messages(message: Message):
     if user is None or user.is_bot:
         # Ignore anonymous/channel senders and all Telegram bot accounts.
         return
+
+    text = (message.text or message.caption or "").strip()
+    command = text.split(maxsplit=1)[0].split("@", 1)[0].lower() if text else ""
+    mode = await db.get_setting("mode", "chance")
+
+    if command == "/dragon":
+        if not await is_admin(user.id):
+            await message.reply("❌ Только администратор может начать игру.")
+            return
+        if mode != "duel":
+            await message.reply("Сначала переключи режим на «Перебив» в личной админ-панели.")
+            return
+        await start_duel(message)
+        return
+
+    if mode == "duel":
+        await handle_duel_message(message, user)
+        return
+
+    # Existing chance-based raffle mode.
     if await db.get_setting("enabled", "0") != "1":
         return
 
@@ -298,7 +505,6 @@ async def group_messages(message: Message):
             "Could not pin winner announcement in chat_id=%s",
             win_message.chat.id,
         )
-
 
 @dp.message(CommandStart())
 async def start(message: Message):
@@ -401,6 +607,62 @@ async def delete_reward_confirmed(call: CallbackQuery):
     await call.message.edit_text(f"✅ Награда «{reward}» удалена.")
     logging.info("Reward deleted by admin_id=%s: reward_id=%s name=%r", call.from_user.id, reward_id, reward)
     await call.answer("Награда удалена")
+
+
+@dp.callback_query(F.data.startswith("mode:"))
+async def change_game_mode(call: CallbackQuery):
+    if not await is_admin(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+
+    mode = call.data.split(":", 1)[1]
+    if mode not in {"chance", "duel"}:
+        await call.answer("Неизвестный режим", show_alert=True)
+        return
+
+    await db.set_setting("mode", mode)
+    if mode == "chance":
+        await stop_all_duel_games("включён режим «Шанс»")
+
+    timer_seconds = int(await db.get_setting("duel_timer_seconds", "120"))
+    mode_name = "Шанс" if mode == "chance" else "Перебив"
+    await call.message.edit_text(
+        f"✅ Режим переключён: {mode_name}\n"
+        f"Таймер перебива: {format_duration(timer_seconds)}\n\n"
+        "Для режима «Перебив» запускай /dragon в группе.",
+        reply_markup=mode_control_keyboard(mode, timer_seconds),
+    )
+    await call.answer("Режим сохранён")
+
+
+@dp.callback_query(F.data.startswith("dueltimer:"))
+async def adjust_duel_timer(call: CallbackQuery):
+    if not await is_admin(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+
+    action = call.data.split(":", 1)[1]
+    current = int(await db.get_setting("duel_timer_seconds", "120"))
+    if action == "show":
+        new_value = current
+    else:
+        try:
+            delta = int(action)
+        except ValueError:
+            await call.answer("Некорректное значение", show_alert=True)
+            return
+        new_value = max(30, min(3600, current + delta))
+        await db.set_setting("duel_timer_seconds", str(new_value))
+
+    mode = await db.get_setting("mode", "chance")
+    mode_name = "Шанс" if mode == "chance" else "Перебив"
+    await call.message.edit_text(
+        f"Текущий режим: {mode_name}\n"
+        f"Таймер перебива: {format_duration(new_value)}\n\n"
+        "Выбери режим и настрой длительность таймера.",
+        reply_markup=mode_control_keyboard(mode, new_value),
+    )
+    await call.answer("Таймер обновлён" if action != "show" else "Текущий таймер")
 
 
 @dp.callback_query(F.data == "photos")
@@ -528,7 +790,7 @@ async def delete_confirm(call: CallbackQuery):
 
 @dp.message(
     F.chat.type == ChatType.PRIVATE,
-    Command("winners", "chance", "setchance", "addreward", "delreward",
+    Command("winners", "chance", "setchance", "addreward", "delreward", "mode",
             "on", "off", "photos", "admins", "addadmin", "removeadmin", "help")
 )
 async def private_admin_commands(message: Message, state: FSMContext):
@@ -542,6 +804,8 @@ async def private_admin_commands(message: Message, state: FSMContext):
 
     if name == "winners":
         await show_panel(message)
+    elif name == "mode":
+        await show_mode_settings(message)
     elif name == "chance":
         chance = await db.get_setting("chance", "1")
         enabled = await db.get_setting("enabled", "0") == "1"
@@ -617,6 +881,7 @@ async def private_admin_commands(message: Message, state: FSMContext):
     elif name == "help":
         await message.answer(
             "Команды управления:\\n"
+            "/mode — выбрать режим «Шанс» или «Перебив»\\n"
             "/winners — победители\\n"
             "/chance — текущий шанс и состояние\\n"
             "/setchance 0.125 — установить шанс в процентах (до 3 знаков после точки)\\n"
@@ -736,6 +1001,8 @@ async def private_admin_text(message: Message, state: FSMContext):
 
     if text == "🎁 Победители":
         await show_panel(message)
+    elif text == "🎛 Режим игры":
+        await show_mode_settings(message)
     elif text == "📊 Текущий шанс":
         chance = await db.get_setting("chance", "1")
         enabled = await db.get_setting("enabled", "0") == "1"
@@ -843,6 +1110,7 @@ async def private_admin_text(message: Message, state: FSMContext):
     elif lowered in {"помощь", "команды"} or text == "❔ Помощь":
         await message.answer(
             "Кнопки администратора:\n"
+            "🎛 Режим игры — переключение между режимами «Шанс» и «Перебив»\n"
             "🎁 Победители — текстовый список выигрышей и их статусы\n"
             "📊 Текущий шанс — параметры розыгрыша\n"
             "🎲 Изменить шанс — задать вероятность 0.001–100% (до 3 знаков после точки)\n"
@@ -875,6 +1143,8 @@ async def main():
         enabled = await db.get_setting("enabled", "0")
         rewards = await db.get_rewards()
         admins = await db.list_admins(MAIN_ADMIN_ID)
+        mode = await db.get_setting("mode", "chance")
+        duel_timer = await db.get_setting("duel_timer_seconds", "120")
         logging.info("=" * 60)
         logging.info("BOT STARTUP")
         logging.info("Bot: @%s (id=%s, name=%s)", me.username, me.id, me.full_name)
@@ -884,6 +1154,8 @@ async def main():
         logging.info("Admin IDs: %s", admins)
         logging.info("Raffle enabled: %s", enabled == "1")
         logging.info("Win chance: %s%%", chance)
+        logging.info("Game mode: %s", mode)
+        logging.info("Duel timer: %s seconds", duel_timer)
         logging.info("Rewards (%s): %s", len(rewards), rewards if rewards else "NONE")
         logging.info("Telegram polling starting; group updates are handled for GROUP and SUPERGROUP.")
         logging.info("=" * 60)
