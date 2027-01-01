@@ -1,0 +1,9 @@
+meta:
+  environment: python
+  toolchain:
+    name: docker
+    version: "24"
+build:
+  dockerfile: Dockerfile
+run:
+  command: python main.py
