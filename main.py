@@ -230,43 +230,55 @@ async def run_duel_timer(chat_id: int, player, message_id: int, total_seconds: i
     if game_state is None:
         return
     remaining = total_seconds
+    countdown_messages = {
+        30: "⏰ Осталось 30 секунд!",
+        15: "⚡ Осталось 15 секунд!",
+        10: "🔔 Осталось 10 секунд!",
+        5: "🔥 Осталось 5 секунд!",
+        3: "💀 3!",
+        2: "😱 2!",
+        1: "☠️ 1!",
+    }
     try:
         while remaining > 0:
-            interval = min(30, remaining)
-            await asyncio.sleep(interval)
-            remaining -= interval
+            await asyncio.sleep(1)
+            remaining -= 1
 
             async with game_state.lock:
                 current = game_state.current_player
                 if not game_state.active or current is None or current.id != player.id:
                     return
 
-                if remaining > 0:
-                    text = f"⏳ Текущий игрок: {player.full_name}\nОсталось {format_duration(remaining)}."
-                else:
+                if remaining == 0:
                     winner_name = f"@{player.username}" if player.username else player.full_name
-                    prize_text = f"\n🎁 Приз: {game_state.prize}" if game_state.prize else ""
+                    prize_text = f"\\n🎁 Приз: {game_state.prize}" if game_state.prize else ""
                     duration_text = ""
                     if game_state.start_time:
                         elapsed = int((datetime.now() - game_state.start_time).total_seconds())
-                        duration_text = f"\n⏱ Ивент шёл: {format_duration(elapsed)}"
-                    text = f"🎉 Ивент закончился!\n🏆 Приз выиграл: {winner_name}{prize_text}{duration_text}"
+                        duration_text = f"\\n⏱ Ивент шёл: {format_duration(elapsed)}"
+                    text = f"🎉 Ивент закончился!\\n🏆 Приз выиграл: {winner_name}{prize_text}{duration_text}"
                     game_state.active = False
                     game_state.current_player = None
                     game_state.timer_task = None
                     game_state.announcement_message_id = None
+                elif remaining % 30 == 0:
+                    text = f"⏳ Текущий игрок: {player.full_name}\\nОсталось {format_duration(remaining)}."
+                else:
+                    text = None
 
+            if remaining in countdown_messages:
                 try:
-                    await bot.edit_message_text(
-                        chat_id=chat_id,
-                        message_id=message_id,
-                        text=text,
-                    )
+                    await bot.send_message(chat_id, countdown_messages[remaining])
+                except Exception:
+                    logging.exception("Could not send duel countdown in chat_id=%s", chat_id)
+
+            if text is not None:
+                try:
+                    await bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text)
                 except Exception:
                     logging.exception(
                         "Could not update duel timer message in chat_id=%s message_id=%s",
-                        chat_id,
-                        message_id,
+                        chat_id, message_id,
                     )
                     if remaining == 0:
                         await bot.send_message(chat_id=chat_id, text=text)
