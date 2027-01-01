@@ -2,6 +2,8 @@ import asyncio
 import logging
 import os
 import random
+import re
+from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatType
@@ -41,6 +43,10 @@ class DuelState:
         self.current_player = None
         self.timer_task = None
         self.announcement_message_id = None
+        self.timer_seconds = 120
+        self.prize = ""
+        self.start_time = None
+        self.timer_generation = 0
         self.lock = asyncio.Lock()
 
 
@@ -70,6 +76,7 @@ def admin_reply_keyboard(main_admin: bool = False):
         [KeyboardButton(text="🎛 Режим игры")],
         [KeyboardButton(text="▶️ Включить"), KeyboardButton(text="⏸ Выключить")],
         [KeyboardButton(text="🖼 Фото команд"), KeyboardButton(text="👥 Список админов")],
+        [KeyboardButton(text="🚫 Игнор-лист")],
         [KeyboardButton(text="❔ Помощь")],
     ]
     if main_admin:
@@ -95,13 +102,46 @@ def photo_event_keyboard():
 
 
 def format_duration(total_seconds: int) -> str:
-    minutes, seconds = divmod(max(0, int(total_seconds)), 60)
+    seconds = max(0, int(total_seconds))
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
     parts = []
+    if hours:
+        parts.append(f"{hours} ч")
     if minutes:
         parts.append(f"{minutes} мин")
     if seconds or not parts:
         parts.append(f"{seconds} сек")
     return " ".join(parts)
+
+
+DURATION_RE = re.compile(
+    r"^\\s*((?:\\d+\\s*(?:час(?:а|ов)?|ч|минут(?:а|ы)?|мин|секунд(?:а|ы|у)?|сек|с)\\s*)+)",
+    re.IGNORECASE,
+)
+DURATION_PART_RE = re.compile(
+    r"(\\d+)\\s*(час(?:а|ов)?|ч|минут(?:а|ы)?|мин|секунд(?:а|ы|у)?|сек|с)",
+    re.IGNORECASE,
+)
+
+
+def parse_duration_and_prize(value: str):
+    match = DURATION_RE.match(value)
+    if not match:
+        return None, value.strip()
+    total = 0
+    for amount_text, unit in DURATION_PART_RE.findall(match.group(1)):
+        amount = int(amount_text)
+        unit = unit.lower()
+        if unit.startswith(("час", "ч")):
+            total += amount * 3600
+        elif unit.startswith("мин"):
+            total += amount * 60
+        else:
+            total += amount
+    if not 10 <= total <= 86400:
+        return None, value.strip()
+    return total, value[match.end():].strip()
 
 
 def mode_control_keyboard(mode: str, timer_seconds: int):
@@ -153,35 +193,36 @@ async def stop_all_duel_games(reason: str):
                     logging.exception("Could not edit stopped duel message in chat_id=%s", chat_id)
 
 
-async def start_duel(message: Message):
+async def start_duel(message: Message, arguments: str = ""):
     chat_id = message.chat.id
     game_state = duel_games.setdefault(chat_id, DuelState())
+    requested_timer, prize = parse_duration_and_prize(arguments)
+    timer_seconds = requested_timer or max(10, int(await db.get_setting("duel_timer_seconds", "120")))
     async with game_state.lock:
+        game_state.timer_generation += 1
         if game_state.timer_task and not game_state.timer_task.done():
             game_state.timer_task.cancel()
         old_message_id = game_state.announcement_message_id
         if old_message_id:
             try:
-                await bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=old_message_id,
-                    text="⏹ Предыдущая игра остановлена.",
-                )
+                await bot.edit_message_text(chat_id=chat_id, message_id=old_message_id, text="⏹ Предыдущая игра остановлена.")
             except Exception:
                 logging.exception("Could not edit previous duel message in chat_id=%s", chat_id)
-
         game_state.active = True
         game_state.current_player = None
         game_state.timer_task = None
         game_state.announcement_message_id = None
+        game_state.timer_seconds = timer_seconds
+        game_state.prize = prize
+        game_state.start_time = datetime.now()
 
-    timer_seconds = max(30, int(await db.get_setting("duel_timer_seconds", "120")))
+    prize_text = f"\\n🎁 Приз: {prize}" if prize else ""
     await message.answer(
-        "🐉 Игра «Перебив» началась!\n"
-        f"Таймер: {format_duration(timer_seconds)}\n"
+        "🐉 Игра «Перебив» началась!\\n"
+        f"Таймер: {format_duration(timer_seconds)}{prize_text}\\n"
         "Отправьте любое сообщение, чтобы стать текущим игроком."
     )
-    logging.info("Duel game started in chat_id=%s; timer=%s seconds", chat_id, timer_seconds)
+    logging.info("Duel game started in chat_id=%s; timer=%s prize=%r", chat_id, timer_seconds, prize)
 
 
 async def run_duel_timer(chat_id: int, player, message_id: int, total_seconds: int):
@@ -204,7 +245,12 @@ async def run_duel_timer(chat_id: int, player, message_id: int, total_seconds: i
                     text = f"⏳ Текущий игрок: {player.full_name}\nОсталось {format_duration(remaining)}."
                 else:
                     winner_name = f"@{player.username}" if player.username else player.full_name
-                    text = f"🏆 Конец перебива, выиграл: {winner_name}"
+                    prize_text = f"\\n🎁 Приз: {game_state.prize}" if game_state.prize else ""
+                    duration_text = ""
+                    if game_state.start_time:
+                        elapsed = int((datetime.now() - game_state.start_time).total_seconds())
+                        duration_text = f"\\n⏱ Ивент шёл: {format_duration(elapsed)}"
+                    text = f"🎉 Ивент закончился!\\n🏆 Приз выиграл: {winner_name}{prize_text}{duration_text}"
                     game_state.active = False
                     game_state.current_player = None
                     game_state.timer_task = None
@@ -234,7 +280,9 @@ async def run_duel_timer(chat_id: int, player, message_id: int, total_seconds: i
 async def handle_duel_message(message: Message, user):
     chat_id = message.chat.id
     game_state = duel_games.setdefault(chat_id, DuelState())
-    timer_seconds = max(30, int(await db.get_setting("duel_timer_seconds", "120")))
+    if await db.is_ignored(user.id):
+        return
+    timer_seconds = game_state.timer_seconds or max(10, int(await db.get_setting("duel_timer_seconds", "120")))
 
     async with game_state.lock:
         if not game_state.active:
@@ -442,14 +490,39 @@ async def group_messages(message: Message):
     command = text.split(maxsplit=1)[0].split("@", 1)[0].lower() if text else ""
     mode = await db.get_setting("mode", "chance")
 
-    if command == "/dragon":
+    if command in {"/dragon", "/start_game"}:
         if not await is_admin(user.id):
             await message.reply("❌ Только администратор может начать игру.")
             return
         if mode != "duel":
             await message.reply("Сначала переключи режим на «Перебив» в личной админ-панели.")
             return
-        await start_duel(message)
+        parts = text.split(maxsplit=1)
+        await start_duel(message, parts[1] if len(parts) > 1 else "")
+        return
+
+    if command in {"/stop_game", "/stop"}:
+        if not await is_admin(user.id):
+            return
+        game_state = duel_games.get(message.chat.id)
+        if not game_state or not game_state.active:
+            await message.reply("❌ Сейчас нет активной игры.")
+            return
+        async with game_state.lock:
+            game_state.timer_generation += 1
+            if game_state.timer_task and not game_state.timer_task.done():
+                game_state.timer_task.cancel()
+            game_state.active = False
+            game_state.current_player = None
+            game_state.timer_task = None
+            old_message_id = game_state.announcement_message_id
+            game_state.announcement_message_id = None
+            if old_message_id:
+                try:
+                    await bot.edit_message_text(chat_id=message.chat.id, message_id=old_message_id, text="Игра остановлена администратором.")
+                except Exception:
+                    logging.exception("Could not edit stopped duel message in chat_id=%s", message.chat.id)
+        await message.reply("🛑 Игра остановлена.")
         return
 
     if mode == "duel":
@@ -629,7 +702,7 @@ async def change_game_mode(call: CallbackQuery):
     await call.message.edit_text(
         f"✅ Режим переключён: {mode_name}\n"
         f"Таймер перебива: {format_duration(timer_seconds)}\n\n"
-        "Для режима «Перебив» запускай /dragon в группе.",
+        "Для режима «Перебив» запускай /start_game в группе. Можно указать время и приз: /start_game 2 минуты 30 секунд Телефон.",
         reply_markup=mode_control_keyboard(mode, timer_seconds),
     )
     await call.answer("Режим сохранён")
@@ -651,7 +724,7 @@ async def adjust_duel_timer(call: CallbackQuery):
         except ValueError:
             await call.answer("Некорректное значение", show_alert=True)
             return
-        new_value = max(30, min(3600, current + delta))
+        new_value = max(10, min(86400, current + delta))
         await db.set_setting("duel_timer_seconds", str(new_value))
 
     mode = await db.get_setting("mode", "chance")
@@ -919,6 +992,7 @@ async def private_admin_text(message: Message, state: FSMContext):
             "выключить": "⏸ Выключить",
             "фото": "🖼 Фото команд",
             "админы": "👥 Список админов",
+            "игнор": "🚫 Игнор-лист",
             "помощь": "❔ Помощь",
         }
         if russian_command in {"добавитьадмина", "удалитьадмина"}:
@@ -1060,6 +1134,13 @@ async def private_admin_text(message: Message, state: FSMContext):
         ids = await db.list_admins(MAIN_ADMIN_ID)
         await message.answer(
             "Администраторы:\n" + "\n".join(str(x) for x in ids),
+            reply_markup=admin_reply_keyboard(message.from_user.id == MAIN_ADMIN_ID),
+        )
+    elif text == "🚫 Игнор-лист":
+        ignored = await db.get_ignored_users()
+        output = "\\n".join(f"• {user_id}" for user_id in ignored) if ignored else "Список пуст."
+        await message.answer(
+            f"🚫 Игнор-лист:\\n{output}\\n\\nДобавить: /ignore ID\\nУбрать: /unignore ID",
             reply_markup=admin_reply_keyboard(message.from_user.id == MAIN_ADMIN_ID),
         )
     elif text == "➕ Добавить админа":
