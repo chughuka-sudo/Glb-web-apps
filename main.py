@@ -537,6 +537,9 @@ async def group_messages(message: Message):
         await message.reply("🛑 Игра остановлена.")
         return
 
+    if await db.is_ignored(user.id):
+        return
+
     if mode == "duel":
         await handle_duel_message(message, user)
         return
