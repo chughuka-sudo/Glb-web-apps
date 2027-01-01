@@ -90,6 +90,26 @@ async def get_rewards():
         return [r[0] for r in await cur.fetchall()]
 
 
+async def get_rewards_with_ids():
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT id, name FROM rewards ORDER BY id")
+        return await cur.fetchall()
+
+
+async def get_reward(reward_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT name FROM rewards WHERE id=?", (reward_id,))
+        row = await cur.fetchone()
+        return row[0] if row else None
+
+
+async def delete_reward(reward_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("DELETE FROM rewards WHERE id=?", (reward_id,))
+        await db.commit()
+        return cur.rowcount == 1
+
+
 async def add_winner(chat_id, user, reward):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
