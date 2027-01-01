@@ -167,7 +167,7 @@ async def show_mode_settings(message: Message):
     await message.answer(
         f"Текущий режим: {mode_name}\n"
         f"Таймер перебива: {format_duration(timer_seconds)}\n\n"
-        "Выбери режим. В режиме «Перебив» игру запускает администратор командой /dragon в группе.",
+        "Выбери режим. В режиме «Перебив» игру запускает администратор командой /start_game в группе. Можно указать время и приз: /start_game 2 минуты 30 секунд Телефон.",
         reply_markup=mode_control_keyboard(mode, timer_seconds),
     )
 
