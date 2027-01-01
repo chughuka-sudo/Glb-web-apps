@@ -387,8 +387,6 @@ async def group_messages(message: Message):
     user = message.from_user
     if user is None or user.is_bot:
         return
-    if message.text and message.text.startswith("/"):
-        return
     if await db.get_setting("enabled", "0") != "1":
         return
 
