@@ -70,8 +70,18 @@ async def list_admins(main_admin_id):
 
 async def add_reward(name):
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("INSERT OR IGNORE INTO rewards(name) VALUES(?)", (name,))
+        cur = await db.execute("INSERT OR IGNORE INTO rewards(name) VALUES(?)", (name,))
         await db.commit()
+        return cur.rowcount == 1
+
+
+async def reset_statistics():
+    """Clear raffle history while preserving rewards, admins, photos and settings."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("DELETE FROM winners")
+        await db.execute("DELETE FROM panel_messages")
+        await db.commit()
+        return cur.rowcount
 
 
 async def get_rewards():
