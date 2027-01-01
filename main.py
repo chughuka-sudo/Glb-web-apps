@@ -616,6 +616,45 @@ async def private_admin_text(message: Message, state: FSMContext):
         return
 
     text = (message.text or "").strip()
+
+    # Russian-language aliases are handled as ordinary private-chat text.
+    # Telegram's official slash-command names are limited to Latin characters.
+    if text.startswith("/"):
+        parts = text[1:].split(maxsplit=1)
+        russian_command = parts[0].split("@", 1)[0].lower()
+        argument = parts[1].strip() if len(parts) > 1 else ""
+        aliases = {
+            "победители": "🎁 Победители",
+            "шанс": "шанс" + (f" {argument}" if argument else ""),
+            "изменитьшанс": "шанс" + (f" {argument}" if argument else ""),
+            "добавитьнаграду": "+награда" + (f" {argument}" if argument else ""),
+            "удалитьнаграду": "➖ Удалить награду",
+            "включить": "▶️ Включить",
+            "выключить": "⏸ Выключить",
+            "фото": "🖼 Фото команд",
+            "админы": "👥 Список админов",
+            "помощь": "❔ Помощь",
+        }
+        if russian_command in {"добавитьадмина", "удалитьадмина"}:
+            if message.from_user.id != MAIN_ADMIN_ID:
+                await message.answer("⛔ Только главный администратор может управлять списком админов.")
+                return
+            try:
+                target_id = int(argument)
+            except ValueError:
+                await message.answer(f"Формат: /{russian_command} 123456789")
+                return
+            if russian_command == "добавитьадмина":
+                await db.add_admin(target_id)
+                await message.answer(f"✅ Администратор {target_id} добавлен.")
+            elif target_id == MAIN_ADMIN_ID:
+                await message.answer("Главного администратора удалить нельзя.")
+            else:
+                await db.remove_admin(target_id)
+                await message.answer(f"✅ Администратор {target_id} удалён.")
+            return
+        text = aliases.get(russian_command, text)
+
     lowered = text.lower()
     current_state = await state.get_state()
 
