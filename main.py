@@ -116,11 +116,11 @@ def format_duration(total_seconds: int) -> str:
 
 
 DURATION_RE = re.compile(
-    r"^\\s*((?:\\d+\\s*(?:час(?:а|ов)?|ч|минут(?:а|ы)?|мин|секунд(?:а|ы|у)?|сек|с)\\s*)+)",
+    r"^\s*((?:\d+\s*(?:час(?:а|ов)?|ч|минут(?:а|ы)?|мин|секунд(?:а|ы|у)?|сек|с)\s*)+)",
     re.IGNORECASE,
 )
 DURATION_PART_RE = re.compile(
-    r"(\\d+)\\s*(час(?:а|ов)?|ч|минут(?:а|ы)?|мин|секунд(?:а|ы|у)?|сек|с)",
+    r"(\d+)\s*(час(?:а|ов)?|ч|минут(?:а|ы)?|мин|секунд(?:а|ы|у)?|сек|с)",
     re.IGNORECASE,
 )
 
@@ -216,10 +216,10 @@ async def start_duel(message: Message, arguments: str = ""):
         game_state.prize = prize
         game_state.start_time = datetime.now()
 
-    prize_text = f"\\n🎁 Приз: {prize}" if prize else ""
+    prize_text = f"\n🎁 Приз: {prize}" if prize else ""
     await message.answer(
-        "🐉 Игра «Перебив» началась!\\n"
-        f"Таймер: {format_duration(timer_seconds)}{prize_text}\\n"
+        "🐉 Игра «Перебив» началась!\n"
+        f"Таймер: {format_duration(timer_seconds)}{prize_text}\n"
         "Отправьте любое сообщение, чтобы стать текущим игроком."
     )
     logging.info("Duel game started in chat_id=%s; timer=%s prize=%r", chat_id, timer_seconds, prize)
@@ -245,12 +245,12 @@ async def run_duel_timer(chat_id: int, player, message_id: int, total_seconds: i
                     text = f"⏳ Текущий игрок: {player.full_name}\nОсталось {format_duration(remaining)}."
                 else:
                     winner_name = f"@{player.username}" if player.username else player.full_name
-                    prize_text = f"\\n🎁 Приз: {game_state.prize}" if game_state.prize else ""
+                    prize_text = f"\n🎁 Приз: {game_state.prize}" if game_state.prize else ""
                     duration_text = ""
                     if game_state.start_time:
                         elapsed = int((datetime.now() - game_state.start_time).total_seconds())
-                        duration_text = f"\\n⏱ Ивент шёл: {format_duration(elapsed)}"
-                    text = f"🎉 Ивент закончился!\\n🏆 Приз выиграл: {winner_name}{prize_text}{duration_text}"
+                        duration_text = f"\n⏱ Ивент шёл: {format_duration(elapsed)}"
+                    text = f"🎉 Ивент закончился!\n🏆 Приз выиграл: {winner_name}{prize_text}{duration_text}"
                     game_state.active = False
                     game_state.current_player = None
                     game_state.timer_task = None
@@ -884,7 +884,7 @@ async def private_admin_commands(message: Message, state: FSMContext):
         enabled = await db.get_setting("enabled", "0") == "1"
         rewards = await db.get_rewards()
         await message.answer(
-            f"Шанс: {chance}%\\nРозыгрыш: {'включён' if enabled else 'выключен'}\\nНаград: {len(rewards)}"
+            f"Шанс: {chance}%\nРозыгрыш: {'включён' if enabled else 'выключен'}\nНаград: {len(rewards)}"
         )
     elif name == "setchance":
         if not arg:
@@ -932,7 +932,7 @@ async def private_admin_commands(message: Message, state: FSMContext):
         await show_photo_settings(message)
     elif name == "admins":
         ids = await db.list_admins(MAIN_ADMIN_ID)
-        await message.answer("Администраторы:\\n" + "\\n".join(str(x) for x in ids))
+        await message.answer("Администраторы:\n" + "\n".join(str(x) for x in ids))
     elif name in {"addadmin", "removeadmin"}:
         if message.from_user.id != MAIN_ADMIN_ID:
             await message.answer("⛔ Только главный администратор может управлять списком админов.")
@@ -953,17 +953,17 @@ async def private_admin_commands(message: Message, state: FSMContext):
             await message.answer(f"✅ Администратор {user_id} удалён.")
     elif name == "help":
         await message.answer(
-            "Команды управления:\\n"
-            "/mode — выбрать режим «Шанс» или «Перебив»\\n"
-            "/winners — победители\\n"
-            "/chance — текущий шанс и состояние\\n"
-            "/setchance 0.125 — установить шанс в процентах (до 3 знаков после точки)\\n"
-            "/addreward Название — добавить награду\\n"
-            "/delreward — удалить награду из списка\\n"
-            "/on — включить розыгрыш\\n"
-            "/off — выключить розыгрыш и сбросить статистику\\n"
-            "/photos — настроить фото событий\\n"
-            "/admins — список администраторов\\n"
+            "Команды управления:\n"
+            "/mode — выбрать режим «Шанс» или «Перебив»\n"
+            "/winners — победители\n"
+            "/chance — текущий шанс и состояние\n"
+            "/setchance 0.125 — установить шанс в процентах (до 3 знаков после точки)\n"
+            "/addreward Название — добавить награду\n"
+            "/delreward — удалить награду из списка\n"
+            "/on — включить розыгрыш\n"
+            "/off — выключить розыгрыш и сбросить статистику\n"
+            "/photos — настроить фото событий\n"
+            "/admins — список администраторов\n"
             "/addadmin ID и /removeadmin ID — только главный администратор"
         )
 
@@ -1012,6 +1012,24 @@ async def private_admin_text(message: Message, state: FSMContext):
             else:
                 await db.remove_admin(target_id)
                 await message.answer(f"✅ Администратор {target_id} удалён.")
+            return
+        if russian_command in {"ignore", "unignore"}:
+            try:
+                target_id = int(argument)
+            except ValueError:
+                await message.answer(f"Формат: /{russian_command} 123456789")
+                return
+            if russian_command == "ignore":
+                await db.add_ignored(target_id)
+                await message.answer(f"🚫 Пользователь {target_id} добавлен в игнор-лист.")
+            else:
+                await db.remove_ignored(target_id)
+                await message.answer(f"✅ Пользователь {target_id} удалён из игнор-листа.")
+            return
+        if russian_command == "list_ignored":
+            ignored = await db.get_ignored_users()
+            output = "\n".join(f"• {user_id}" for user_id in ignored) if ignored else "Список пуст."
+            await message.answer(f"🚫 Игнор-лист:\n{output}")
             return
         text = aliases.get(russian_command, text)
 
@@ -1138,9 +1156,9 @@ async def private_admin_text(message: Message, state: FSMContext):
         )
     elif text == "🚫 Игнор-лист":
         ignored = await db.get_ignored_users()
-        output = "\\n".join(f"• {user_id}" for user_id in ignored) if ignored else "Список пуст."
+        output = "\n".join(f"• {user_id}" for user_id in ignored) if ignored else "Список пуст."
         await message.answer(
-            f"🚫 Игнор-лист:\\n{output}\\n\\nДобавить: /ignore ID\\nУбрать: /unignore ID",
+            f"🚫 Игнор-лист:\n{output}\n\nДобавить: /ignore ID\nУбрать: /unignore ID",
             reply_markup=admin_reply_keyboard(message.from_user.id == MAIN_ADMIN_ID),
         )
     elif text == "➕ Добавить админа":
