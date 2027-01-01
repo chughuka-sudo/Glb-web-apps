@@ -218,9 +218,15 @@ async def complete_chance(message: Message, state: FSMContext, value: str):
 async def complete_reward(message: Message, state: FSMContext, value: str):
     reward = value.strip()
     if not reward:
-        await message.answer("Название награды не может быть пустым.")
+        await message.answer("❌ Название награды не может быть пустым. Введи название ещё раз.")
         return
-    await db.add_reward(reward)
+    if len(reward) > 100:
+        await message.answer("❌ Название слишком длинное. Максимум — 100 символов.")
+        return
+    added = await db.add_reward(reward)
+    if not added:
+        await message.answer(f"⚠️ Награда «{reward}» уже есть в списке. Введи другое название или отправь «Отмена».")
+        return
     await state.clear()
     await message.answer(
         f"✅ Награда добавлена: {reward}",
@@ -502,6 +508,13 @@ async def private_admin_text(message: Message, state: FSMContext):
         await state.set_state(AdminInput.waiting_reward)
         await message.answer("Введи название награды. Для отмены отправь «Отмена».")
     elif text == "▶️ Включить" or lowered == "вкл":
+        rewards = await db.get_rewards()
+        if not rewards:
+            await message.answer(
+                "❌ Нельзя включить розыгрыш: список наград пуст.\n"
+                "Сначала добавь награду через «➕ Добавить награду» или команду +награда название."
+            )
+            return
         await db.set_setting("enabled", "1")
         photo_id = await db.get_photo("enabled")
         if photo_id:
@@ -510,6 +523,9 @@ async def private_admin_text(message: Message, state: FSMContext):
             await message.answer("✅ Розыгрыш включён.")
     elif text == "⏸ Выключить" or lowered == "выкл":
         await db.set_setting("enabled", "0")
+        deleted = await db.reset_statistics()
+        logging.info("Raffle disabled by admin_id=%s; statistics reset, deleted_winners=%s",
+                     message.from_user.id, deleted)
         photo_id = await db.get_photo("disabled")
         if photo_id:
             await message.answer_photo(photo_id, caption="⛔ Розыгрыш выключен.")
@@ -588,10 +604,38 @@ async def private_admin_text(message: Message, state: FSMContext):
         )
 
 
+@dp.errors()
+async def log_unhandled_error(event):
+    logging.exception("Unhandled update error: %s", event.exception)
+    return True
+
+
 async def main():
-    await db.init_db()
-    logging.info("Raffle bot started")
-    await dp.start_polling(bot)
+    try:
+        await db.init_db()
+        me = await bot.get_me()
+        chance = await db.get_setting("chance", "1")
+        enabled = await db.get_setting("enabled", "0")
+        rewards = await db.get_rewards()
+        admins = await db.list_admins(MAIN_ADMIN_ID)
+        logging.info("=" * 60)
+        logging.info("BOT STARTUP")
+        logging.info("Bot: @%s (id=%s, name=%s)", me.username, me.id, me.full_name)
+        logging.info("Python: %s", os.sys.version.split()[0])
+        logging.info("Database: %s", db.DB_PATH)
+        logging.info("Main admin ID: %s", MAIN_ADMIN_ID)
+        logging.info("Admin IDs: %s", admins)
+        logging.info("Raffle enabled: %s", enabled == "1")
+        logging.info("Win chance: %s%%", chance)
+        logging.info("Rewards (%s): %s", len(rewards), rewards if rewards else "NONE")
+        logging.info("Telegram polling starting; group updates are handled for GROUP and SUPERGROUP.")
+        logging.info("=" * 60)
+        await dp.start_polling(bot)
+    except Exception:
+        logging.exception("Fatal bot startup/runtime error")
+        raise
+    finally:
+        await bot.session.close()
 
 
 if __name__ == "__main__":
