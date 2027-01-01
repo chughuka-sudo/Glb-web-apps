@@ -274,9 +274,28 @@ async def group_messages(message: Message):
     )
     photo_id = await db.get_photo("win")
     if photo_id:
-        await message.reply_photo(photo_id, caption=win_text)
+        win_message = await message.reply_photo(photo_id, caption=win_text)
     else:
-        await message.reply(win_text)
+        win_message = await message.reply(win_text)
+
+    # Pin the winning announcement in the group so participants can find it.
+    try:
+        await bot.pin_chat_message(
+            chat_id=win_message.chat.id,
+            message_id=win_message.message_id,
+            disable_notification=True,
+        )
+        logging.info(
+            "Pinned winner announcement in chat_id=%s message_id=%s",
+            win_message.chat.id,
+            win_message.message_id,
+        )
+    except Exception:
+        # The raffle must still succeed if the bot lacks permission to pin messages.
+        logging.exception(
+            "Could not pin winner announcement in chat_id=%s",
+            win_message.chat.id,
+        )
 
 
 @dp.message(CommandStart())
