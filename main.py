@@ -96,11 +96,12 @@ async def render_page(page):
 async def show_panel(message: Message, page=0):
     image, rows, total = await render_page(page)
     photo = BufferedInputFile(image.read(), filename="winners.png")
-    await message.answer_photo(
+    sent = await message.answer_photo(
         photo,
         caption="🎁 Панель розыгрыша\nВыбери победителя ниже, чтобы открыть подробности.",
         reply_markup=panel_keyboard(rows, page, total),
     )
+    await db.save_panel_message(message.from_user.id, sent.chat.id, sent.message_id)
 
 
 async def replace_with_panel(call: CallbackQuery, page):
@@ -113,6 +114,27 @@ async def replace_with_panel(call: CallbackQuery, page):
         ),
         reply_markup=panel_keyboard(rows, page, total),
     )
+    await db.save_panel_message(call.from_user.id, call.message.chat.id, call.message.message_id)
+
+
+async def refresh_live_panels():
+    image, rows, total = await render_page(0)
+    png = image.read()
+    for user_id, chat_id, message_id in await db.get_panel_messages():
+        try:
+            photo = BufferedInputFile(png, filename="winners.png")
+            await bot.edit_message_media(
+                chat_id=chat_id,
+                message_id=message_id,
+                media=InputMediaPhoto(
+                    media=photo,
+                    caption="🎁 Панель розыгрыша\nВыбери победителя ниже, чтобы открыть подробности.",
+                ),
+                reply_markup=panel_keyboard(rows, 0, total),
+            )
+        except Exception:
+            logging.info("Could not refresh admin panel for user %s", user_id)
+            await db.remove_panel_message(user_id)
 
 
 @dp.message(CommandStart())
@@ -276,6 +298,7 @@ async def group_messages(message: Message):
         return
     reward = random.choice(rewards)
     await db.add_winner(message.chat.id, user, reward)
+    await refresh_live_panels()
     win_text = (
         "🎉 Поздравляю!\n"
         f"🎁 Ты выиграл {reward} от организатора\n"
