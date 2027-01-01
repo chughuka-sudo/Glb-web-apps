@@ -203,11 +203,13 @@ async def show_photo_settings(message: Message):
 
 async def complete_chance(message: Message, state: FSMContext, value: str):
     try:
-        chance = float(value.strip().replace(",", "."))
-        if not 0.1 <= chance <= 100:
+        normalized = value.strip().replace(",", ".")
+        chance = float(normalized)
+        decimal_places = len(normalized.partition(".")[2]) if "." in normalized else 0
+        if not 0.001 <= chance <= 100 or decimal_places > 3:
             raise ValueError
     except ValueError:
-        await message.answer("Укажи число от 0.1 до 100. Например: 2.5")
+        await message.answer("Укажи число от 0.001 до 100, максимум 3 знака после точки. Например: 0.125")
         return
     await db.set_setting("chance", chance)
     await state.clear()
@@ -617,7 +619,7 @@ async def private_admin_commands(message: Message, state: FSMContext):
             "Команды управления:\\n"
             "/winners — победители\\n"
             "/chance — текущий шанс и состояние\\n"
-            "/setchance 2.5 — установить шанс в процентах\\n"
+            "/setchance 0.125 — установить шанс в процентах (до 3 знаков после точки)\\n"
             "/addreward Название — добавить награду\\n"
             "/delreward — удалить награду из списка\\n"
             "/on — включить розыгрыш\\n"
@@ -746,7 +748,7 @@ async def private_admin_text(message: Message, state: FSMContext):
         )
     elif text == "🎲 Изменить шанс":
         await state.set_state(AdminInput.waiting_chance)
-        await message.answer("Введи шанс от 0.1 до 100 (например, 2.5). Для отмены отправь «Отмена».")
+        await message.answer("Введи шанс от 0.001 до 100 (до 3 знаков после точки, например, 0.125). Для отмены отправь «Отмена».")
     elif text == "➕ Добавить награду":
         await state.set_state(AdminInput.waiting_reward)
         await message.answer("Введи название награды. Для отмены отправь «Отмена».")
@@ -843,7 +845,7 @@ async def private_admin_text(message: Message, state: FSMContext):
             "Кнопки администратора:\n"
             "🎁 Победители — текстовый список выигрышей и их статусы\n"
             "📊 Текущий шанс — параметры розыгрыша\n"
-            "🎲 Изменить шанс — задать вероятность 0.1–100%\n"
+            "🎲 Изменить шанс — задать вероятность 0.001–100% (до 3 знаков после точки)\n"
             "➕ Добавить награду — добавить приз\n"
             "➖ Удалить награду — удалить приз из списка\n"
             "▶️ Включить / ⏸ Выключить — управление розыгрышем\n"
