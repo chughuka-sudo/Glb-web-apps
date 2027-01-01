@@ -2,7 +2,6 @@ import asyncio
 import logging
 import os
 import random
-from io import BytesIO
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatType
@@ -10,23 +9,20 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    InputMediaPhoto,
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
 )
 
 import database as db
-from renderer import render_winners
 
 logging.basicConfig(level=logging.INFO)
 TOKEN = os.getenv("BOT_TOKEN", "")
 MAIN_ADMIN_ID = int(os.getenv("MAIN_ADMIN_ID", "0"))
-PAGE_SIZE = 5
+PAGE_SIZE = 8
 
 if not TOKEN:
     raise RuntimeError("Set BOT_TOKEN environment variable")
@@ -82,133 +78,118 @@ def photo_event_keyboard():
     ])
 
 
+def format_winners(rows, total, page):
+    lines = [
+        "🎁 ПОБЕДИТЕЛИ РОЗЫГРЫША",
+        f"Всего записей: {total}",
+        f"Страница: {page + 1}",
+        "",
+    ]
+    if not rows:
+        lines.append("Пока победителей нет.")
+        lines.append("Когда кому-нибудь выпадет награда, запись появится здесь.")
+        return "\n".join(lines)
+
+    for index, row in enumerate(rows, start=page * PAGE_SIZE + 1):
+        winner_id, chat_id, user_id, full_name, username, reward, status, created = row
+        public_name = f"@{username}" if username else f"ID {user_id}"
+        status_label = "✅ Выдано" if status == "Выдано" else "🟠 Не выдано"
+        lines.extend([
+            f"{index}. {full_name}",
+            f"   {public_name} · {reward}",
+            f"   Статус: {status_label}",
+            "",
+        ])
+    lines.append("Нажми на имя в кнопках ниже, чтобы открыть запись.")
+    return "\n".join(lines)
+
+
 def panel_keyboard(rows, page, total):
     keyboard = []
     for row in rows:
         winner_id, chat_id, user_id, full_name, username, reward, status, created = row
-        label = f"{full_name[:22]} · {reward[:18]}"
+        label = f"{full_name[:24]} · {reward[:18]}"
         keyboard.append([InlineKeyboardButton(
             text=label, callback_data=f"winner:{winner_id}:{page}"
         )])
-    nav = [InlineKeyboardButton(text="🔄 Обновить", callback_data=f"panel:{page}")]
+
+    nav = []
     if page > 0:
-        nav.insert(0, InlineKeyboardButton(text="⬅️ Назад", callback_data=f"panel:{page-1}"))
+        nav.append(InlineKeyboardButton(text="⬅️ Назад", callback_data=f"panel:{page - 1}"))
+    nav.append(InlineKeyboardButton(text="🔄 Обновить", callback_data=f"panel:{page}"))
     if (page + 1) * PAGE_SIZE < total:
-        nav.append(InlineKeyboardButton(text="Вперёд ➡️", callback_data=f"panel:{page+1}"))
+        nav.append(InlineKeyboardButton(text="Вперёд ➡️", callback_data=f"panel:{page + 1}"))
     keyboard.append(nav)
     keyboard.append([InlineKeyboardButton(text="⚙️ Настроить фото", callback_data="photos")])
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
-def winner_keyboard(user_id, winner_id, page):
+def winner_keyboard(user_id, username, winner_id, page):
+    profile_url = f"https://t.me/{username}" if username else f"tg://user?id={user_id}"
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="👤 Открыть профиль", url=f"tg://user?id={user_id}")],
+        [InlineKeyboardButton(text="👤 Открыть профиль", url=profile_url)],
         [
-            InlineKeyboardButton(text="⬅️ Назад", callback_data=f"panel:{page}"),
+            InlineKeyboardButton(text="⬅️ К списку", callback_data=f"panel:{page}"),
             InlineKeyboardButton(text="🗑 Удалить", callback_data=f"delete:{winner_id}:{page}"),
         ],
         [InlineKeyboardButton(text="✅ Подтвердить выдачу", callback_data=f"issued:{winner_id}:{page}")],
     ])
 
 
-async def get_avatar(user_id):
-    try:
-        photos = await bot.get_user_profile_photos(user_id, limit=1)
-        if not photos.total_count or not photos.photos:
-            return None
-        photo = photos.photos[0][-1]
-        file = await bot.get_file(photo.file_id)
-        buffer = BytesIO()
-        await bot.download_file(file.file_path, destination=buffer)
-        return buffer.getvalue()
-    except Exception:
-        logging.info("Avatar unavailable for Telegram user %s", user_id)
-        return None
-
-
 async def render_page(page):
     rows, total = await db.get_winners(page, PAGE_SIZE)
-    avatars = {}
-    for row in rows:
-        avatars[row[2]] = await get_avatar(row[2])
-    image = await render_winners(rows, total, page, avatars)
-    image.seek(0)
-    return image, rows, total
+    return rows, total, format_winners(rows, total, page)
+
+
+async def save_panel_message(user_id, chat_id, message_id):
+    await db.save_panel_message(user_id, chat_id, message_id)
 
 
 async def show_panel(message: Message, page=0):
-    image, rows, total = await render_page(page)
-    photo = BufferedInputFile(image.read(), filename="winners.png")
-    sent = await message.answer_photo(
-        photo,
-        caption="🎁 Панель розыгрыша\nВыбери победителя ниже, чтобы открыть подробности.",
-        reply_markup=panel_keyboard(rows, page, total),
-    )
-    await db.save_panel_message(message.from_user.id, sent.chat.id, sent.message_id)
+    rows, total, text = await render_page(page)
+    sent = await message.answer(text, reply_markup=panel_keyboard(rows, page, total))
+    await save_panel_message(message.from_user.id, sent.chat.id, sent.message_id)
 
 
-async def send_panel_to_admin(user_id, chat_id, page=0):
-    image, rows, total = await render_page(page)
-    photo = BufferedInputFile(image.read(), filename="winners.png")
-    sent = await bot.send_photo(
-        chat_id=chat_id,
-        photo=photo,
-        caption="🎁 Панель розыгрыша\nВыбери победителя ниже, чтобы открыть подробности.",
-        reply_markup=panel_keyboard(rows, page, total),
-    )
-    await db.save_panel_message(user_id, sent.chat.id, sent.message_id)
+async def edit_or_send_callback_message(call: CallbackQuery, text, keyboard):
+    try:
+        await call.message.edit_text(text, reply_markup=keyboard)
+        message_id = call.message.message_id
+    except Exception:
+        # Handles old panel messages that were photos in the previous bot version.
+        sent = await call.message.answer(text, reply_markup=keyboard)
+        message_id = sent.message_id
+    await save_panel_message(call.from_user.id, call.message.chat.id, message_id)
 
 
 async def replace_with_panel(call: CallbackQuery, page):
-    image, rows, total = await render_page(page)
-    photo_bytes = image.read()
-    markup = panel_keyboard(rows, page, total)
-
-    # Inline navigation can originate from the image itself or from a winner details message.
-    if call.message.photo:
-        await call.message.edit_media(
-            media=InputMediaPhoto(
-                media=BufferedInputFile(photo_bytes, filename="winners.png"),
-                caption="🎁 Панель розыгрыша\nВыбери победителя ниже, чтобы открыть подробности.",
-            ),
-            reply_markup=markup,
-        )
-        await db.save_panel_message(call.from_user.id, call.message.chat.id, call.message.message_id)
-        return
-
-    for user_id, chat_id, message_id in await db.get_panel_messages():
-        if user_id == call.from_user.id:
-            await bot.edit_message_media(
-                chat_id=chat_id,
-                message_id=message_id,
-                media=InputMediaPhoto(
-                    media=BufferedInputFile(photo_bytes, filename="winners.png"),
-                    caption="🎁 Панель розыгрыша\nВыбери победителя ниже, чтобы открыть подробности.",
-                ),
-                reply_markup=markup,
-            )
-            return
-
-    await send_panel_to_admin(call.from_user.id, call.message.chat.id, page)
+    rows, total, text = await render_page(page)
+    await edit_or_send_callback_message(call, text, panel_keyboard(rows, page, total))
 
 
 async def refresh_live_panels():
-    image, rows, total = await render_page(0)
-    png = image.read()
+    # Keep open admin lists in sync when a new winner is added.
+    rows, total, text = await render_page(0)
     for user_id, chat_id, message_id in await db.get_panel_messages():
         try:
-            await bot.edit_message_media(
+            await bot.edit_message_text(
                 chat_id=chat_id,
                 message_id=message_id,
-                media=InputMediaPhoto(
-                    media=BufferedInputFile(png, filename="winners.png"),
-                    caption="🎁 Панель розыгрыша\nВыбери победителя ниже, чтобы открыть подробности.",
-                ),
+                text=text,
                 reply_markup=panel_keyboard(rows, 0, total),
             )
         except Exception:
-            logging.info("Could not refresh admin panel for user %s", user_id)
-            await db.remove_panel_message(user_id)
+            try:
+                # A panel message from the old image-based version cannot be edited as text.
+                sent = await bot.send_message(
+                    chat_id=chat_id,
+                    text=text,
+                    reply_markup=panel_keyboard(rows, 0, total),
+                )
+                await db.save_panel_message(user_id, sent.chat.id, sent.message_id)
+            except Exception:
+                logging.exception("Could not refresh admin list for user %s", user_id)
+                await db.remove_panel_message(user_id)
 
 
 async def show_photo_settings(message: Message):
@@ -299,6 +280,9 @@ async def set_photo_start(call: CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "cancelphoto")
 async def cancel_photo(call: CallbackQuery, state: FSMContext):
+    if not await is_admin(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
     await state.clear()
     await call.answer("Настройка отменена")
 
@@ -342,20 +326,21 @@ async def winner_details(call: CallbackQuery):
     if not row:
         await call.answer("Запись не найдена", show_alert=True)
         return
+
     _, _, user_id, full_name, username, reward, status, created = row
-    nick = f"@{username}" if username else "нет username"
+    nickname = f"@{username}" if username else "нет username"
+    status_label = "✅ Выдано" if status == "Выдано" else "🟠 Не выдано"
     text = (
-        "🎁 Информация о выигрыше\n\n"
-        f"Победитель: {full_name}\n"
-        f"Username: {nick}\n"
+        "🎁 КАРТОЧКА ПОБЕДИТЕЛЯ\n\n"
+        f"Имя: {full_name}\n"
+        f"Username: {nickname}\n"
         f"Telegram ID: {user_id}\n"
         f"Награда: {reward}\n"
-        f"Статус: {status}\n"
+        f"Статус: {status_label}\n"
         f"Дата: {created}"
     )
-    await call.message.answer(
-        text, reply_markup=winner_keyboard(user_id, int(winner_id), int(page))
-    )
+    keyboard = winner_keyboard(user_id, username, int(winner_id), int(page))
+    await edit_or_send_callback_message(call, text, keyboard)
     await call.answer()
 
 
@@ -395,13 +380,18 @@ async def delete_confirm(call: CallbackQuery):
     await replace_with_panel(call, int(page))
 
 
-@dp.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.text)
+@dp.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def group_messages(message: Message):
+    # No content-type filter: stickers, photos, videos, GIF animations,
+    # documents, voice messages and ordinary text all reach this handler.
     user = message.from_user
-    if user is None or user.is_bot or message.text.startswith("/"):
+    if user is None or user.is_bot:
+        return
+    if message.text and message.text.startswith("/"):
         return
     if await db.get_setting("enabled", "0") != "1":
         return
+
     rewards = await db.get_rewards()
     if not rewards:
         return
@@ -409,11 +399,14 @@ async def group_messages(message: Message):
         chance = float(await db.get_setting("chance", "1"))
     except (TypeError, ValueError):
         chance = 1.0
+
     if random.random() * 100 >= chance:
         return
+
     reward = random.choice(rewards)
     await db.add_winner(message.chat.id, user, reward)
     await refresh_live_panels()
+
     win_text = (
         "🎉 Поздравляю!\n"
         f"🎁 Ты выиграл {reward} от организатора\n"
@@ -492,7 +485,6 @@ async def private_admin_text(message: Message, state: FSMContext):
         )
         return
 
-    # Reply-keyboard navigation
     if text == "🎁 Победители":
         await show_panel(message)
     elif text == "📊 Текущий шанс":
@@ -581,7 +573,7 @@ async def private_admin_text(message: Message, state: FSMContext):
     elif lowered in {"помощь", "команды"} or text == "❔ Помощь":
         await message.answer(
             "Кнопки администратора:\n"
-            "🎁 Победители — список выигрышей и их статусы\n"
+            "🎁 Победители — текстовый список выигрышей и их статусы\n"
             "📊 Текущий шанс — параметры розыгрыша\n"
             "🎲 Изменить шанс — задать вероятность 0.1–100%\n"
             "➕ Добавить награду — добавить приз\n"
