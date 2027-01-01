@@ -15,6 +15,7 @@ from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
 )
 
 import database as db
@@ -284,6 +285,8 @@ async def start(message: Message):
         if not await is_admin(message.from_user.id):
             await message.answer("⛔ Бот только для крутых!")
             return
+        # Clear Telegram's previously displayed reply keyboard before sending the current one.
+        await message.answer("Обновляю клавиатуру администратора.", reply_markup=ReplyKeyboardRemove())
         await message.answer(
             "Панель администратора. Используй клавиатуру для управления ботом.",
             reply_markup=admin_reply_keyboard(message.from_user.id == MAIN_ADMIN_ID),
@@ -300,6 +303,8 @@ async def panel_command(message: Message):
     if not await is_admin(message.from_user.id):
         await message.answer("⛔ Бот только для крутых!")
         return
+    # Force-refresh the reply keyboard in Telegram clients that keep showing an old layout.
+    await message.answer("Обновляю клавиатуру администратора.", reply_markup=ReplyKeyboardRemove())
     await message.answer(
         "Открываю список победителей.",
         reply_markup=admin_reply_keyboard(message.from_user.id == MAIN_ADMIN_ID),
