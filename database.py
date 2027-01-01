@@ -1,11 +1,22 @@
 import os
+import shutil
+import logging
 import aiosqlite
 
-DB_PATH = os.getenv("DB_PATH", "data/bot.sqlite3")
+# Amvera's persistent Data storage is mounted at /data by default.
+# Override DB_PATH locally when /data is not available.
+DB_PATH = os.path.abspath(os.getenv("DB_PATH", "/data/bot.sqlite3"))
+LEGACY_DB_PATH = os.path.abspath(os.getenv("LEGACY_DB_PATH", "data/bot.sqlite3"))
 
 
 async def init_db():
-    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+
+    # One-time migration when an older deployment still has its database in ./data.
+    if not os.path.exists(DB_PATH) and os.path.isfile(LEGACY_DB_PATH) and LEGACY_DB_PATH != DB_PATH:
+        shutil.copy2(LEGACY_DB_PATH, DB_PATH)
+        logging.info("Migrated legacy SQLite database from %s to %s", LEGACY_DB_PATH, DB_PATH)
+
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript("""
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -20,7 +31,12 @@ async def init_db():
         CREATE TABLE IF NOT EXISTS photos(key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS panel_messages(user_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL);
         """)
-        for key, value in {"enabled": "0", "chance": "1"}.items():
+        for key, value in {
+            "enabled": "0",
+            "chance": "1",
+            "mode": "chance",
+            "duel_timer_seconds": "120",
+        }.items():
             await db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, value))
         await db.commit()
 
