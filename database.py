@@ -30,6 +30,7 @@ async def init_db():
         );
         CREATE TABLE IF NOT EXISTS photos(key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS panel_messages(user_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS ignored_users(user_id INTEGER PRIMARY KEY);
         """)
         for key, value in {
             "enabled": "0",
@@ -206,3 +207,30 @@ async def remove_panel_message(user_id):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("DELETE FROM panel_messages WHERE user_id=?", (user_id,))
         await db.commit()
+
+
+
+async def add_ignored(user_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("INSERT OR IGNORE INTO ignored_users(user_id) VALUES(?)", (user_id,))
+        await db.commit()
+        return cur.rowcount == 1
+
+
+async def remove_ignored(user_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("DELETE FROM ignored_users WHERE user_id=?", (user_id,))
+        await db.commit()
+        return cur.rowcount == 1
+
+
+async def is_ignored(user_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT 1 FROM ignored_users WHERE user_id=?", (user_id,))
+        return await cur.fetchone() is not None
+
+
+async def get_ignored_users():
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT user_id FROM ignored_users ORDER BY user_id")
+        return [row[0] for row in await cur.fetchall()]
